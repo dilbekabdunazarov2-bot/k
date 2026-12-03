@@ -105,7 +105,7 @@ if not RENDER_EXTERNAL_HOSTNAME:
 WEBHOOK_URL = f"https://{RENDER_EXTERNAL_HOSTNAME}{WEBHOOK_PATH}"
 
 # ======================== Bot sozlamalari ========================
-BOT_USERNAME = ""
+BOT_USERNAME = "Kinolarnew1bot"
 CHANNEL_USERNAME = ""
 CHANNEL_URL = ""
 INSTAGRAM_URL = ""
