@@ -2,9 +2,7 @@ import asyncpg
 from config import DATABASE_URL
 
 pool = None
-
-# ======================== Vaqt zonasi ========================
-TZ = 'Asia/Tashkent'  # O'zbekiston vaqti (UTC+5)
+TZ = 'Asia/Tashkent'
 
 
 async def init_db():
@@ -19,7 +17,6 @@ async def init_db():
     )
 
     async with pool.acquire() as conn:
-        # ----- Foydalanuvchilar (TIMESTAMPTZ!) -----
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS users (
                 user_id BIGINT PRIMARY KEY,
@@ -29,9 +26,6 @@ async def init_db():
             )
         ''')
 
-        # ----- MIGRATION: eski TIMESTAMP → TIMESTAMPTZ -----
-        # Agar jadval allaqachon TIMESTAMP (bez tz) bo'lsa, uni TIMESTAMPTZ ga o'tkazamiz.
-        # AT TIME ZONE 'UTC' — mavjud qiymatlarni UTC deb talqin qiladi (Render UTC da ishlaydi).
         await conn.execute('''
             DO $$
             BEGIN
@@ -46,12 +40,10 @@ async def init_db():
                             USING first_start AT TIME ZONE 'UTC',
                         ALTER COLUMN last_activity TYPE TIMESTAMPTZ
                             USING last_activity AT TIME ZONE 'UTC';
-                    RAISE NOTICE 'users jadvali TIMESTAMPTZ ga o''tkazildi';
                 END IF;
             END $$;
         ''')
 
-        # ----- Videolar -----
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS videos (
                 code TEXT PRIMARY KEY,
@@ -60,7 +52,6 @@ async def init_db():
             )
         ''')
 
-        # ----- Referallar -----
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS referrals (
                 code TEXT PRIMARY KEY,
@@ -69,7 +60,6 @@ async def init_db():
             )
         ''')
 
-        # ----- Reklama -----
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS ads (
                 id INTEGER PRIMARY KEY DEFAULT 1,
@@ -86,7 +76,6 @@ async def init_db():
             ON CONFLICT (id) DO NOTHING
         ''')
 
-        # ----- Majburiy obuna -----
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS mandatory_subscriptions (
                 id SERIAL PRIMARY KEY,
@@ -104,6 +93,20 @@ async def init_db():
             ADD COLUMN IF NOT EXISTS chat_id BIGINT
         ''')
 
+        # identifier unikal cheklovi
+        await conn.execute('''
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'unique_mandatory_identifier'
+                ) THEN
+                    ALTER TABLE mandatory_subscriptions
+                    ADD CONSTRAINT unique_mandatory_identifier UNIQUE (identifier);
+                END IF;
+            END $$;
+        ''')
+
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS user_completed_subs (
                 user_id BIGINT NOT NULL,
@@ -113,7 +116,6 @@ async def init_db():
             )
         ''')
 
-        # ======================== INDEKSLAR ========================
         await conn.execute('CREATE INDEX IF NOT EXISTS idx_users_last_activity ON users(last_activity DESC)')
         await conn.execute('CREATE INDEX IF NOT EXISTS idx_users_first_start ON users(first_start DESC)')
         await conn.execute('CREATE INDEX IF NOT EXISTS idx_users_referred_by ON users(referred_by)')
@@ -125,11 +127,6 @@ async def init_db():
 # ======================== Foydalanuvchilar ========================
 
 async def register_user_start(user_id: int, referral_code: str = None):
-    """
-    Yangi foydalanuvchini qo'shadi yoki mavjudning last_activity ni yangilaydi.
-    ON CONFLICT bilan race condition yo'q.
-    Referal faqat YANGI foydalanuvchi qo'shilganda hisoblanadi.
-    """
     async with pool.acquire() as conn:
         async with conn.transaction():
             inserted = await conn.fetchval(
@@ -142,17 +139,12 @@ async def register_user_start(user_id: int, referral_code: str = None):
                 user_id, referral_code
             )
             if inserted:
-                # Yangi foydalanuvchi — referal hisoblash
                 if referral_code:
-                    # referrals.code bo'yicha (admin yaratgan havola)
                     await conn.execute(
                         "UPDATE referrals SET count = count + 1 WHERE code = $1",
                         referral_code
                     )
-                # Agar referral_code raqam bo'lsa (foydalanuvchi ID si) — hech narsa qilmaymiz,
-                # chunki get_user_referral_count referred_by bo'yicha hisoblaydi.
             else:
-                # Mavjud — faqat last_activity
                 await conn.execute(
                     "UPDATE users SET last_activity = NOW() WHERE user_id = $1",
                     user_id
@@ -160,8 +152,6 @@ async def register_user_start(user_id: int, referral_code: str = None):
 
 
 async def update_last_activity(user_id: int):
-    """Har qanday xabar/komanda kelganda last_activity ni yangilaydi.
-    Mavjud bo'lmagan foydalanuvchi uchun hech narsa qilmaydi (xavfsiz)."""
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE users SET last_activity = NOW() WHERE user_id = $1",
@@ -170,10 +160,6 @@ async def update_last_activity(user_id: int):
 
 
 async def get_user_referral_count(user_id):
-    """Foydalanuvchi qancha odam qo'shganini qaytaradi.
-    - referred_by = str(user_id) — foydalanuvchi ID si orqali kelganlar
-    - referrals.code = str(user_id) — admin yaratgan havola orqali kelganlar (agar code user_id bo'lsa)
-    """
     async with pool.acquire() as conn:
         count = await conn.fetchval(
             "SELECT COUNT(*) FROM users WHERE referred_by = $1::text",
@@ -192,7 +178,6 @@ async def get_total_users():
 
 
 async def get_today_users():
-    """Bugun (Toshkent vaqti bo'yicha 00:00 dan hozirgacha) qo'shilganlar."""
     async with pool.acquire() as conn:
         return await conn.fetchval(
             "SELECT COUNT(*) FROM users "
@@ -202,7 +187,6 @@ async def get_today_users():
 
 
 async def get_week_users():
-    """Oxirgi 7 kun (aylanma) ichida qo'shilganlar."""
     async with pool.acquire() as conn:
         return await conn.fetchval(
             "SELECT COUNT(*) FROM users WHERE first_start >= NOW() - INTERVAL '7 days'"
@@ -210,7 +194,6 @@ async def get_week_users():
 
 
 async def get_active_users_last_24h():
-    """Oxirgi 24 soat (aylanma) ichida faol bo'lganlar."""
     async with pool.acquire() as conn:
         return await conn.fetchval(
             "SELECT COUNT(*) FROM users WHERE last_activity >= NOW() - INTERVAL '24 hours'"
@@ -279,10 +262,15 @@ async def get_all_referrals():
 
 async def set_ad(content_type, file_id=None, text=None, caption=None):
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM ads WHERE id = 1")
         await conn.execute(
             "INSERT INTO ads (id, content_type, file_id, text, caption, send_count) "
-            "VALUES (1, $1, $2, $3, $4, 0)",
+            "VALUES (1, $1, $2, $3, $4, 0) "
+            "ON CONFLICT (id) DO UPDATE SET "
+            "content_type = EXCLUDED.content_type, "
+            "file_id = EXCLUDED.file_id, "
+            "text = EXCLUDED.text, "
+            "caption = EXCLUDED.caption, "
+            "send_count = 0",
             content_type, file_id, text, caption
         )
 
@@ -313,7 +301,6 @@ async def increment_ad_count():
 # ======================== Majburiy obuna ========================
 
 async def get_active_mandatory_subs():
-    """Faqat faol va limiti tugamagan obunalar."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT id, type, identifier, limit_count, current_count, chat_id "
@@ -344,8 +331,6 @@ async def is_user_completed_sub(user_id: int, sub_id: int) -> bool:
 
 
 async def mark_user_completed_sub(user_id: int, sub_id: int) -> bool:
-    """Foydalanuvchini obunani bajargan deb belgilaydi.
-    Qaytaradi: True — limit tugadi (is_active=0 qilindi), False — aks holda."""
     async with pool.acquire() as conn:
         async with conn.transaction():
             inserted = await conn.fetchval(
@@ -363,7 +348,8 @@ async def mark_user_completed_sub(user_id: int, sub_id: int) -> bool:
             )
 
             row = await conn.fetchrow(
-                "SELECT current_count, limit_count FROM mandatory_subscriptions WHERE id = $1",
+                "SELECT current_count, limit_count FROM mandatory_subscriptions "
+                "WHERE id = $1 FOR UPDATE",
                 sub_id
             )
             if row and row["current_count"] >= row["limit_count"]:
@@ -392,18 +378,19 @@ async def set_user_completed_sub(user_id: int, sub_id: int, completed: bool = Tr
 
 async def add_mandatory_subscription(sub_type: str, identifier: str,
                                      limit_count: int, chat_id: int = None):
-    """Bir xil identifier mavjud bo'lsa, qayta qo'shmaydi."""
     async with pool.acquire() as conn:
-        existing = await conn.fetchval(
+        row = await conn.fetchrow(
+            "INSERT INTO mandatory_subscriptions (type, identifier, limit_count, chat_id) "
+            "VALUES ($1, $2, $3, $4) "
+            "ON CONFLICT (identifier) DO NOTHING "
+            "RETURNING id",
+            sub_type, identifier, limit_count, chat_id
+        )
+        if row:
+            return row["id"]
+        return await conn.fetchval(
             "SELECT id FROM mandatory_subscriptions WHERE identifier = $1",
             identifier
-        )
-        if existing:
-            return existing
-        return await conn.fetchval(
-            "INSERT INTO mandatory_subscriptions (type, identifier, limit_count, chat_id) "
-            "VALUES ($1, $2, $3, $4) RETURNING id",
-            sub_type, identifier, limit_count, chat_id
         )
 
 
